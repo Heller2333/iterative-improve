@@ -31,6 +31,7 @@ make_project() {
   local dir="$TMP_ROOT/$name"
   mkdir -p "$dir/.codex/hooks"
   git -C "$dir" init -q
+  git -C "$dir" -c user.name=Test -c user.email=test@example.com commit --allow-empty -m init -q
   cp "$SOURCE_HOOK" "$dir/.codex/hooks/iterative-improve-gate.sh"
   chmod +x "$dir/.codex/hooks/iterative-improve-gate.sh"
   printf '%s\n' "$dir"
@@ -224,6 +225,22 @@ write_r1_plan "$dir"
 assert_denied "$(run_pretool_patch "$dir" "$code_patch")" "main worktree patch after approval"
 assert_denied "$(run_pretool_bash "$dir" "python3 script.py")" "main worktree python after approval"
 assert_allowed "$(run_pretool_bash "$dir" "git worktree add ../codex-gate-improve-r1 -b improve/r1")" "worktree add after approval"
+
+worktree_dir="$TMP_ROOT/codex-gate-improve-r1"
+git -C "$dir" worktree add -q "$worktree_dir" -b improve/r1
+assert_allowed "$(run_pretool_bash "$dir" "cd $worktree_dir && ln -sfn /tmp/source code/data/processed/")" "mutating bash after cd into non-main worktree"
+assert_denied "$(run_pretool_bash "$dir" "cd $dir && ln -sfn /tmp/source code/data/processed/")" "mutating bash after cd into main worktree"
+
+worktree_patch="*** Begin Patch
+*** Add File: $worktree_dir/results/worktree.md
++# Worktree Result
+*** End Patch"
+main_abs_patch="*** Begin Patch
+*** Add File: $dir/results/main.md
++# Main Result
+*** End Patch"
+assert_allowed "$(run_pretool_patch "$dir" "$worktree_patch")" "absolute patch into non-main worktree after approval"
+assert_denied "$(run_pretool_patch "$dir" "$main_abs_patch")" "absolute patch into main worktree after approval"
 
 cat > "$dir/results/r1.md" <<'EOF'
 # R1 Result

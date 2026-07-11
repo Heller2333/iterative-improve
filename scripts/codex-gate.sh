@@ -369,20 +369,70 @@ main_worktree() {
     | awk 'NR == 1 && $1 == "worktree" {print $2}'
 }
 
+leading_cd_cwd() {
+  local cmd path
+  cmd=$(printf '%s' "$1" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
+  path=$(printf '%s' "$cmd" | sed -nE 's/^cd[[:space:]]+([^;&|[:space:]]+)[[:space:]]*&&.*$/\1/p' | sed -n '1p')
+
+  case "$path" in
+    /*) printf '%s\n' "$path" ;;
+    "") printf '\n' ;;
+    *) printf '%s\n' "$project_root/$path" ;;
+  esac
+}
+
 is_main_worktree() {
-  local repo_root main_root
+  local check_cwd repo_root main_root
+  check_cwd="${effective_cwd:-${cwd:-}}"
   repo_root=""
-  [ -n "${cwd:-}" ] && repo_root=$(git -C "$cwd" rev-parse --show-toplevel 2>/dev/null || true)
+  [ -n "$check_cwd" ] && repo_root=$(git -C "$check_cwd" rev-parse --show-toplevel 2>/dev/null || true)
   main_root=$(main_worktree)
   [ -n "$repo_root" ] && [ -n "$main_root" ] && [ "$repo_root" = "$main_root" ]
+}
+
+repo_root_for_path() {
+  local path="$1"
+  local dir
+
+  case "$path" in
+    /*) dir="$(dirname "$path")" ;;
+    *) dir="$(dirname "${effective_cwd:-${cwd:-$project_root}}/$path")" ;;
+  esac
+
+  while [ ! -d "$dir" ] && [ "$dir" != "/" ]; do
+    dir="$(dirname "$dir")"
+  done
+
+  [ -d "$dir" ] || return 1
+  git -C "$dir" rev-parse --show-toplevel 2>/dev/null || true
+}
+
+is_non_main_worktree_path() {
+  local path="$1"
+  local repo_root main_root
+
+  repo_root=$(repo_root_for_path "$path")
+  main_root=$(main_worktree)
+  [ -n "$repo_root" ] && [ -n "$main_root" ] && [ "$repo_root" != "$main_root" ]
 }
 
 is_readonly_bash() {
   local cmd
   cmd=$(printf '%s' "$1" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
 
-  if printf '%s' "$cmd" | grep -Eq '(^|[;&|[:space:]])(rm|mv|cp|touch|chmod|chown|ln|python|python3|uv|pip|pytest|streamlit|git[[:space:]]+(add|commit|merge|push|checkout|switch|reset|clean|branch[[:space:]]+-D|worktree[[:space:]]+(add|remove)))\b'; then
+  if printf '%s' "$cmd" | grep -Eq '(^|[;&|[:space:]])(rm|mv|cp|touch|chmod|chown|ln|python|python3|uv|pip|pytest|streamlit)\b'; then
     return 1
+  fi
+
+  if printf '%s' "$cmd" | grep -Eq '(^|[;&|[:space:]])git([[:space:]]+-C[[:space:]]+[^;&|[:space:]]+)?[[:space:]]+(add|commit|merge|push|checkout|switch|reset|clean|branch[[:space:]]+-D|worktree[[:space:]]+(add|remove))\b'; then
+    return 1
+  fi
+
+  if printf '%s' "$cmd" | grep -Eq '^git[[:space:]]+-C[[:space:]]+[^;&|[:space:]]+[[:space:]]+(status|branch[[:space:]]+--show-current|worktree[[:space:]]+list|diff|log|show|ls-files|rev-parse[[:space:]]+--show-toplevel)([[:space:]].*)?$'; then
+    if printf '%s' "$cmd" | grep -Eq '>[>|]?|tee '; then
+      return 1
+    fi
+    return 0
   fi
 
   case "$cmd" in
@@ -467,6 +517,24 @@ is_plan_patch() {
   while IFS= read -r file || [ -n "$file" ]; do
     [ -n "$file" ] || continue
     is_plan_file "$file" || return 1
+  done <<EOF
+$touched
+EOF
+
+  return 0
+}
+
+is_non_main_worktree_patch() {
+  local patch="$1"
+  local touched file count
+
+  touched=$(patch_touched_files "$patch")
+  count=$(printf '%s\n' "$touched" | sed '/^$/d' | wc -l | tr -d ' ')
+  [ "$count" -gt 0 ] || return 1
+
+  while IFS= read -r file || [ -n "$file" ]; do
+    [ -n "$file" ] || continue
+    is_non_main_worktree_path "$file" || return 1
   done <<EOF
 $touched
 EOF
@@ -661,6 +729,8 @@ input=$(cat)
 event=$(printf '%s' "$input" | jq -r '.hook_event_name // empty' 2>/dev/null)
 tool_name=$(printf '%s' "$input" | jq -r '.tool_name // empty' 2>/dev/null)
 cwd=$(printf '%s' "$input" | jq -r '.cwd // empty' 2>/dev/null)
+tool_cwd=$(printf '%s' "$input" | jq -r '.tool_input.workdir // .tool_input.cwd // .tool_input.working_directory // .tool_input.directory // empty' 2>/dev/null)
+effective_cwd="${tool_cwd:-$cwd}"
 session_id=$(printf '%s' "$input" | jq -r '.session_id // empty' 2>/dev/null)
 set_session_files "$session_id"
 
@@ -688,7 +758,9 @@ fi
 
 command=$(printf '%s' "$input" | jq -r '.tool_input.command // empty' 2>/dev/null)
 file_path=$(printf '%s' "$input" | jq -r '.tool_input.file_path // empty' 2>/dev/null)
+command_cwd=$(leading_cd_cwd "$command")
 gate_state=$(state_value)
+effective_cwd="${tool_cwd:-${command_cwd:-$cwd}}"
 
 if [ "$event" = "Stop" ] && [ "${ITERATIVE_IMPROVE_ENABLE_STOP_CONTINUE:-0}" = "1" ]; then
   case "$gate_state" in
@@ -735,7 +807,17 @@ if [ "$event" = "PreToolUse" ]; then
 
   if [ "$gate_state" = "plan_approved" ] && is_main_worktree; then
     case "$tool_name" in
-      apply_patch|Edit|Write)
+      apply_patch)
+        if is_non_main_worktree_patch "$command"; then
+          exit 0
+        fi
+        deny_pretool "iterative-improve gate: plan is approved, but this is the main worktree. Create and enter the planned worktree before editing code."
+        exit 0
+        ;;
+      Edit|Write)
+        if is_non_main_worktree_path "$file_path"; then
+          exit 0
+        fi
         deny_pretool "iterative-improve gate: plan is approved, but this is the main worktree. Create and enter the planned worktree before editing code."
         exit 0
         ;;

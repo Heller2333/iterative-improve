@@ -129,6 +129,15 @@ bash .codex/hooks/iterative-improve-gate.sh --approve-plan plans/round-01.md
 bash .codex/hooks/iterative-improve-gate.sh --next-round results/round-01.md
 ```
 
+如果这一轮需要长 job，不要在会话里轮询等待，而是暂停这一轮：
+
+```bash
+bash .codex/hooks/iterative-improve-gate.sh --wait-job job-123 --result results/round-01.md
+bash .codex/hooks/iterative-improve-gate.sh --check-wait-job
+```
+
+`--wait-job` 只绑定一个 job id，并阻断后续写操作。Codex Desktop heartbeat 可以定时运行 `--check-wait-job`；job 仍在 pending/running 时只返回短状态，不读日志、不分析产物、不改文件。job 进入 done 或 failed 后，gate 会写入 consumed marker 并恢复到 `plan_approved`，此时 agent 才能回收结果、写 result，再运行 `--next-round`。
+
 如果你希望 Claude Code 的计划弹窗被自动批准，可以单独安装 `PermissionRequest` hook，例如 [yigitkonur/auto-approve-claude-plan](https://github.com/yigitkonur/auto-approve-claude-plan)，并保留它自己的 license 和署名。本项目的 installer 不会安装、复制、内置或重写这个 hook。
 
 两者同时存在时，职责边界是：

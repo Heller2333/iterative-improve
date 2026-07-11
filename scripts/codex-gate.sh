@@ -192,6 +192,10 @@ previous_result_file() {
   jq -r '.previous_result_file // empty' "$state_file" 2>/dev/null
 }
 
+waiting_job_id() {
+  jq -r '.waiting_job.id // empty' "$state_file" 2>/dev/null
+}
+
 write_state() {
   local state="$1"
   local session_id="$2"
@@ -246,7 +250,54 @@ next_round_state() {
       | .previous_result_recorded_at = $recorded_at
       | .current_round = ((.current_round // 1) + 1)
       | del(.plan_file)
-      | del(.plan_approved_at)' \
+      | del(.plan_approved_at)
+      | del(.waiting_job)' \
+    "$state_file" > "$state_file.tmp" && mv "$state_file.tmp" "$state_file"
+}
+
+wait_job_state() {
+  local job_id="$1"
+  local result_file_arg="$2"
+  local job_root_arg="$3"
+  local heartbeat_minutes="$4"
+  local timeout_hours="$5"
+
+  jq \
+    --arg state "waiting_job" \
+    --arg job_id "$job_id" \
+    --arg result_file "$result_file_arg" \
+    --arg job_root "$job_root_arg" \
+    --arg heartbeat_minutes "$heartbeat_minutes" \
+    --arg timeout_hours "$timeout_hours" \
+    --arg wait_started_at "$(date -u +"%Y-%m-%dT%H:%M:%SZ")" \
+    '.state = $state
+      | .waiting_job = {
+          id: $job_id,
+          result_file: $result_file,
+          job_root: $job_root,
+          heartbeat_minutes: ($heartbeat_minutes | tonumber),
+          timeout_hours: ($timeout_hours | tonumber),
+          wait_started_at: $wait_started_at
+        }' \
+    "$state_file" > "$state_file.tmp" && mv "$state_file.tmp" "$state_file"
+}
+
+advance_waiting_job_state() {
+  local status="$1"
+  local marker_file="$2"
+  local consumed_file="$3"
+
+  jq \
+    --arg state "plan_approved" \
+    --arg status "$status" \
+    --arg marker_file "$marker_file" \
+    --arg consumed_file "$consumed_file" \
+    --arg completed_at "$(date -u +"%Y-%m-%dT%H:%M:%SZ")" \
+    '.state = $state
+      | .waiting_job.status = $status
+      | .waiting_job.marker_file = $marker_file
+      | .waiting_job.consumed_file = $consumed_file
+      | .waiting_job.completed_at = $completed_at' \
     "$state_file" > "$state_file.tmp" && mv "$state_file.tmp" "$state_file"
 }
 
@@ -481,6 +532,8 @@ is_gate_cli_command() {
 
   printf '%s' "$cmd" | grep -Eq '^((bash[[:space:]]+)?(\./)?\.codex/hooks/iterative-improve-gate\.sh|'"$(regex_escape "$script_codex")"')[[:space:]]+--approve-plan[[:space:]]+[^;&|]+([[:space:]]+--session-id[[:space:]]+[^;&|]+)?$' && return 0
   printf '%s' "$cmd" | grep -Eq '^((bash[[:space:]]+)?(\./)?\.codex/hooks/iterative-improve-gate\.sh|'"$(regex_escape "$script_codex")"')[[:space:]]+--next-round[[:space:]]+[^;&|]+([[:space:]]+--session-id[[:space:]]+[^;&|]+)?$' && return 0
+  printf '%s' "$cmd" | grep -Eq '^((bash[[:space:]]+)?(\./)?\.codex/hooks/iterative-improve-gate\.sh|'"$(regex_escape "$script_codex")"')[[:space:]]+--wait-job[[:space:]]+[^;&|]+([[:space:]]+[^;&|]+)*$' && return 0
+  printf '%s' "$cmd" | grep -Eq '^((bash[[:space:]]+)?(\./)?\.codex/hooks/iterative-improve-gate\.sh|'"$(regex_escape "$script_codex")"')[[:space:]]+--check-wait-job([[:space:]]+[^;&|]+)*$' && return 0
   return 1
 }
 
@@ -643,6 +696,175 @@ approve_plan_cli() {
   echo "iterative-improve gate: plan approved: $(display_project_path "$resolved_plan")"
 }
 
+wait_job_cli() {
+  local job_id="$1"
+  local requested_session_id="$2"
+  local result_arg="$3"
+  local job_root_arg="$4"
+  local heartbeat_minutes="$5"
+  local timeout_hours="$6"
+  local resolved_result state
+
+  select_cli_state_file "$requested_session_id" || return 1
+  is_active || {
+    echo "iterative-improve gate: selected state is not active" >&2
+    return 1
+  }
+
+  state=$(state_value)
+  [ "$state" = "plan_approved" ] || {
+    echo "iterative-improve gate: current state is $state, expected plan_approved" >&2
+    return 1
+  }
+
+  [ -n "$job_id" ] || {
+    echo "iterative-improve gate: --wait-job requires a job id" >&2
+    return 1
+  }
+  [ -n "$result_arg" ] || {
+    echo "iterative-improve gate: --wait-job requires --result <result.md>" >&2
+    return 1
+  }
+
+  resolved_result=$(resolve_project_path "$result_arg")
+  is_result_file "$resolved_result" || {
+    echo "iterative-improve gate: result file must be under configured result dirs: $result_arg" >&2
+    return 1
+  }
+
+  wait_job_state "$job_id" "$(display_project_path "$resolved_result")" "$job_root_arg" "$heartbeat_minutes" "$timeout_hours"
+  echo "iterative-improve gate: waiting for job $job_id; heartbeat should run --check-wait-job and resume only after done/failed"
+}
+
+job_marker_path() {
+  local job_root="$1"
+  local status="$2"
+  local job_id="$3"
+  job_marker_path_ext "$job_root" "$status" "$job_id" "json"
+}
+
+job_marker_path_ext() {
+  local job_root="$1"
+  local status="$2"
+  local job_id="$3"
+  local ext="$4"
+  local root
+  root=$(resolve_project_path "$job_root")
+  printf '%s/%s/%s.%s\n' "$root" "$status" "$job_id" "$ext"
+}
+
+job_consumed_path() {
+  local job_root="$1"
+  local job_id="$2"
+  local root
+  root=$(resolve_project_path "$job_root")
+  printf '%s/auto_analyze/%s.consumed\n' "$root" "$job_id"
+}
+
+emit_wait_job_status() {
+  local status="$1"
+  local job_id="$2"
+  local marker="$3"
+  local consumed="$4"
+  local result_file="$5"
+  local next_action="$6"
+
+  jq -n \
+    --arg status "$status" \
+    --arg job_id "$job_id" \
+    --arg marker "$marker" \
+    --arg consumed "$consumed" \
+    --arg result_file "$result_file" \
+    --arg next_action "$next_action" \
+    '{
+      status: $status,
+      job_id: $job_id,
+      marker: (if $marker == "" then null else $marker end),
+      consumed: (if $consumed == "" then null else $consumed end),
+      result_file: (if $result_file == "" then null else $result_file end),
+      next_action: $next_action
+    }'
+}
+
+check_wait_job_cli() {
+  local requested_session_id="$1"
+  local state job_id job_root result_file done_marker failed_marker running_marker running_marker_json running_marker_yaml pending_marker pending_marker_json pending_marker_yaml consumed_marker marker status
+
+  select_cli_state_file "$requested_session_id" || return 1
+  is_active || {
+    echo "iterative-improve gate: selected state is not active" >&2
+    return 1
+  }
+
+  state=$(state_value)
+  case "$state" in
+    waiting_job|plan_approved)
+      ;;
+    *)
+      echo "iterative-improve gate: current state is $state, expected waiting_job" >&2
+      return 1
+      ;;
+  esac
+
+  job_id=$(waiting_job_id)
+  [ -n "$job_id" ] || {
+    echo "iterative-improve gate: no waiting job recorded" >&2
+    return 1
+  }
+  job_root=$(jq -r '.waiting_job.job_root // ".scratch/jobs"' "$state_file")
+  result_file=$(jq -r '.waiting_job.result_file // empty' "$state_file")
+
+  done_marker=$(job_marker_path "$job_root" "done" "$job_id")
+  failed_marker=$(job_marker_path "$job_root" "failed" "$job_id")
+  running_marker_json=$(job_marker_path_ext "$job_root" "running" "$job_id" "json")
+  running_marker_yaml=$(job_marker_path_ext "$job_root" "running" "$job_id" "yaml")
+  pending_marker_json=$(job_marker_path_ext "$job_root" "pending" "$job_id" "json")
+  pending_marker_yaml=$(job_marker_path_ext "$job_root" "pending" "$job_id" "yaml")
+  consumed_marker=$(job_consumed_path "$job_root" "$job_id")
+
+  if [ -f "$done_marker" ]; then
+    status="done"
+    marker="$done_marker"
+  elif [ -f "$failed_marker" ]; then
+    status="failed"
+    marker="$failed_marker"
+  elif [ -f "$running_marker_json" ] || [ -f "$running_marker_yaml" ]; then
+    if [ -f "$running_marker_json" ]; then
+      running_marker="$running_marker_json"
+    else
+      running_marker="$running_marker_yaml"
+    fi
+    emit_wait_job_status "running" "$job_id" "$(display_project_path "$running_marker")" "" "$result_file" "job still running; do not analyze logs or mutate files"
+    return 0
+  elif [ -f "$pending_marker_yaml" ] || [ -f "$pending_marker_json" ]; then
+    if [ -f "$pending_marker_yaml" ]; then
+      pending_marker="$pending_marker_yaml"
+    else
+      pending_marker="$pending_marker_json"
+    fi
+    emit_wait_job_status "pending" "$job_id" "$(display_project_path "$pending_marker")" "" "$result_file" "job still pending; do not analyze logs or mutate files"
+    return 0
+  else
+    emit_wait_job_status "missing" "$job_id" "" "" "$result_file" "job marker not found in pending/running/done/failed; inspect queue state read-only"
+    return 0
+  fi
+
+  mkdir -p "$(dirname "$consumed_marker")"
+  jq -n \
+    --arg job_id "$job_id" \
+    --arg status "$status" \
+    --arg marker "$(display_project_path "$marker")" \
+    --arg consumed_at "$(date -u +"%Y-%m-%dT%H:%M:%SZ")" \
+    '{job_id: $job_id, status: $status, marker: $marker, consumed_at: $consumed_at}' \
+    > "$consumed_marker"
+
+  if [ "$state" = "waiting_job" ]; then
+    advance_waiting_job_state "$status" "$(display_project_path "$marker")" "$(display_project_path "$consumed_marker")"
+  fi
+
+  emit_wait_job_status "$status" "$job_id" "$(display_project_path "$marker")" "$(display_project_path "$consumed_marker")" "$result_file" "read marker, declared summary/outputs, and at most the last 200 log lines; then write the result file and run --next-round"
+}
+
 next_round_cli() {
   local result_arg="$1"
   local requested_session_id="$2"
@@ -696,6 +918,85 @@ parse_cli_session_id() {
   printf '%s\n' "$session_id_arg"
 }
 
+parse_wait_job_cli() {
+  wait_job_cli_job_id="$1"
+  wait_job_cli_result=""
+  wait_job_cli_job_root=".scratch/jobs"
+  wait_job_cli_session_id=""
+  wait_job_cli_heartbeat_minutes="10"
+  wait_job_cli_timeout_hours="6"
+  shift
+
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --result)
+        [ "$#" -ge 2 ] || {
+          echo "iterative-improve gate: --result requires a value" >&2
+          return 1
+        }
+        wait_job_cli_result="$2"
+        shift 2
+        ;;
+      --job-root)
+        [ "$#" -ge 2 ] || {
+          echo "iterative-improve gate: --job-root requires a value" >&2
+          return 1
+        }
+        wait_job_cli_job_root="$2"
+        shift 2
+        ;;
+      --heartbeat-minutes)
+        [ "$#" -ge 2 ] || {
+          echo "iterative-improve gate: --heartbeat-minutes requires a value" >&2
+          return 1
+        }
+        wait_job_cli_heartbeat_minutes="$2"
+        shift 2
+        ;;
+      --timeout-hours)
+        [ "$#" -ge 2 ] || {
+          echo "iterative-improve gate: --timeout-hours requires a value" >&2
+          return 1
+        }
+        wait_job_cli_timeout_hours="$2"
+        shift 2
+        ;;
+      --session-id)
+        [ "$#" -ge 2 ] || {
+          echo "iterative-improve gate: --session-id requires a value" >&2
+          return 1
+        }
+        wait_job_cli_session_id="$2"
+        shift 2
+        ;;
+      *)
+        echo "iterative-improve gate: unknown argument: $1" >&2
+        return 1
+        ;;
+    esac
+  done
+}
+
+parse_check_wait_job_cli() {
+  check_wait_job_cli_session_id=""
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --session-id)
+        [ "$#" -ge 2 ] || {
+          echo "iterative-improve gate: --session-id requires a value" >&2
+          return 1
+        }
+        check_wait_job_cli_session_id="$2"
+        shift 2
+        ;;
+      *)
+        echo "iterative-improve gate: unknown argument: $1" >&2
+        return 1
+        ;;
+    esac
+  done
+}
+
 if [ "${1:-}" = "--reset" ]; then
   reset_state
   echo "iterative-improve gate reset"
@@ -721,6 +1022,24 @@ if [ "${1:-}" = "--next-round" ]; then
   result_cli_arg="$2"
   session_cli_arg=$(parse_cli_session_id "$@") || exit 1
   next_round_cli "$result_cli_arg" "$session_cli_arg"
+  exit $?
+fi
+
+if [ "${1:-}" = "--wait-job" ]; then
+  [ "$#" -ge 2 ] || {
+    echo "Usage: $0 --wait-job <job-id> --result <result.md> [--job-root .scratch/jobs] [--heartbeat-minutes 10] [--timeout-hours 6] [--session-id <id>]" >&2
+    exit 1
+  }
+  shift
+  parse_wait_job_cli "$@" || exit 1
+  wait_job_cli "$wait_job_cli_job_id" "$wait_job_cli_session_id" "$wait_job_cli_result" "$wait_job_cli_job_root" "$wait_job_cli_heartbeat_minutes" "$wait_job_cli_timeout_hours"
+  exit $?
+fi
+
+if [ "${1:-}" = "--check-wait-job" ]; then
+  shift
+  parse_check_wait_job_cli "$@" || exit 1
+  check_wait_job_cli "$check_wait_job_cli_session_id"
   exit $?
 fi
 
@@ -770,6 +1089,9 @@ if [ "$event" = "Stop" ] && [ "${ITERATIVE_IMPROVE_ENABLE_STOP_CONTINUE:-0}" = "
     plan_approved)
       block_stop "iterative-improve gate: plan is approved but the round is not closed. Continue implementation, verification, result writing, commit/merge/cleanup, then run --next-round or --reset."
       ;;
+    waiting_job)
+      exit 0
+      ;;
   esac
   exit 0
 fi
@@ -777,6 +1099,22 @@ fi
 if [ "$event" = "PreToolUse" ]; then
   if [ "$tool_name" = "Bash" ] && is_gate_cli_command "$command"; then
     exit 0
+  fi
+
+  if [ "$gate_state" = "waiting_job" ]; then
+    case "$tool_name" in
+      Bash)
+        if is_readonly_bash "$command"; then
+          exit 0
+        fi
+        deny_pretool "iterative-improve gate: loop is waiting for job $(waiting_job_id). Only read-only checks and --check-wait-job are allowed."
+        exit 0
+        ;;
+      apply_patch|Edit|Write)
+        deny_pretool "iterative-improve gate: loop is waiting for job $(waiting_job_id). Do not write files until --check-wait-job reports done or failed."
+        exit 0
+        ;;
+    esac
   fi
 
   if [ "$gate_state" != "plan_approved" ]; then

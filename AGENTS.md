@@ -136,6 +136,8 @@ Codex plan approval is explicit and gate-owned:
 
 ```bash
 bash .codex/hooks/iterative-improve-gate.sh --approve-plan plans/round-01.md
+bash .codex/hooks/iterative-improve-gate.sh --wait-job job-123 --result results/round-01.md
+bash .codex/hooks/iterative-improve-gate.sh --check-wait-job
 bash .codex/hooks/iterative-improve-gate.sh --next-round results/round-01.md
 ```
 
@@ -243,6 +245,20 @@ This file records the repository, ref, raw URL, installed version, install time,
 
 The installer and gate create the primary artifact directories, `plans/` and `results/`, by default. Agents should write the actual gate plan to `plans/*.md` and name the future result artifact as `results/*.md` unless project configuration overrides `ITERATIVE_IMPROVE_PLAN_DIRS` or `ITERATIVE_IMPROVE_RESULT_DIRS`.
 
+Codex long-job state uses the same session state file. After a planned long job is submitted, run:
+
+```bash
+bash .codex/hooks/iterative-improve-gate.sh --wait-job <job-id> --result <future-result.md>
+```
+
+This changes the state to `waiting_job` and blocks writes until the bound job reaches `done` or `failed`. A Codex Desktop heartbeat attached to the current task should call:
+
+```bash
+bash .codex/hooks/iterative-improve-gate.sh --check-wait-job
+```
+
+Pending or running jobs should produce only a short status response. When `done` or `failed` is observed, the gate writes `.scratch/jobs/auto_analyze/<job-id>.consumed`, restores `plan_approved`, and allows the agent to read only the bound marker, declared summary/outputs, and bounded log tail before writing the result. The worker must not call Codex or modify code; it only writes job artifacts.
+
 Reset the gate:
 
 ```bash
@@ -293,11 +309,12 @@ The agent should run one round at a time:
 8. Create and enter the planned worktree or branch.
 9. Implement only the planned round.
 10. Verify with real commands and capture outcomes.
-11. Write a result artifact with a `Next Round Handoff` section.
-12. Commit the round.
-13. Merge back according to project rules.
-14. Clean up the worktree or branch.
-15. Reset gate state or start the next round intentionally. In Codex, use `--next-round <result.md>` so the next plan is tied to the latest result artifact.
+11. If verification is a long job, submit the job, run `--wait-job <job-id> --result <result.md>`, create a Codex heartbeat for this task, and stop until `--check-wait-job` reports `done` or `failed`.
+12. Write a result artifact with a `Next Round Handoff` section.
+13. Commit the round.
+14. Merge back according to project rules.
+15. Clean up the worktree or branch.
+16. Reset gate state or start the next round intentionally. In Codex, use `--next-round <result.md>` so the next plan is tied to the latest result artifact.
 
 ## Troubleshooting
 

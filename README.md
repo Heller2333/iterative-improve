@@ -129,6 +129,15 @@ bash .codex/hooks/iterative-improve-gate.sh --approve-plan plans/round-01.md
 bash .codex/hooks/iterative-improve-gate.sh --next-round results/round-01.md
 ```
 
+For a long job, pause the round instead of polling:
+
+```bash
+bash .codex/hooks/iterative-improve-gate.sh --wait-job job-123 --result results/round-01.md
+bash .codex/hooks/iterative-improve-gate.sh --check-wait-job
+```
+
+`--wait-job` records one bound job id and blocks further writes. A Codex Desktop heartbeat can periodically run `--check-wait-job`; pending/running jobs should produce only a short status response. When the job reaches `done` or `failed`, the gate writes a consumed marker and restores `plan_approved` so the agent can write the result and then run `--next-round`.
+
 If you want automatic approval of the Claude Code plan dialog, install a separate `PermissionRequest` hook such as [yigitkonur/auto-approve-claude-plan](https://github.com/yigitkonur/auto-approve-claude-plan) and keep its license and attribution intact. The iterative-improve installer does not install, copy, vendor, or recreate that hook.
 
 When both are installed, the roles are:

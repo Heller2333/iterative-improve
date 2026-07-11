@@ -138,6 +138,29 @@ For each round:
 
 Do not continue to the next round just because implementation finished. Verification and review are part of the round.
 
+### 4.5. Long Jobs And Codex Heartbeats
+
+If a planned verification or experiment is expected to take longer than the current interactive session should wait, do not poll in the agent session. Submit the project's long-running job through its queue, then put the Codex gate into a durable wait state:
+
+```bash
+bash .codex/hooks/iterative-improve-gate.sh \
+  --wait-job <job-id> \
+  --result <future-result.md>
+```
+
+This records the bound job id, the future result file, the job root, and heartbeat timing in the session-scoped gate state. While the gate is in `waiting_job`, only read-only checks and gate commands are allowed. Code edits, result writes, commits, merges, and cleanup stay blocked until the bound job reaches `done` or `failed`.
+
+For Codex Desktop, create a heartbeat automation attached to the current task after `--wait-job` succeeds. The heartbeat prompt should do only this:
+
+- Run `bash .codex/hooks/iterative-improve-gate.sh --check-wait-job`.
+- If the job is `pending`, `running`, or missing from the queue, reply with a short status only. Do not read logs, inspect artifacts, or mutate files.
+- If the job is `done`, read only the done marker, job YAML, declared summary/outputs, and at most the last 200 log lines; then write the round result, commit/merge/cleanup according to project rules, and run `--next-round <result.md>`.
+- If the job is `failed`, read only the failed marker, job YAML, declared failed-analysis report or summary, and at most the last 200 log lines; then write a failure result and run `--next-round <result.md>` or stop if the failure needs user judgment.
+
+`--check-wait-job` writes `.scratch/jobs/auto_analyze/<job-id>.consumed` when it observes `done` or `failed`, then restores the gate to `plan_approved` so the same round can finish normally. It must bind to one job id only; never scan the global job queue, latest-completed pointers, or unrelated reports.
+
+The job worker must not call Codex, change code, merge branches, or decide the next experiment. Its responsibility is only to produce durable markers, logs, summaries, and outputs. Codex resumes the iterative loop after the heartbeat observes the marker.
+
 ## 5. Review
 
 Run the strongest available review method:
@@ -194,6 +217,8 @@ This transitions the gate state from `plan_approved` back to `loop_pending_plan`
 - the next round must go through the tool-appropriate planning approval path again
 
 **Do not start the next round without running this command.** If the gate state is still `plan_approved`, the agent will skip planning and go straight to implementation, violating the iterative-improve contract.
+
+If the round was paused with `--wait-job`, call `--check-wait-job` first. Only after it reports `done` or `failed` and restores `plan_approved` should the agent write the result and call `--next-round`.
 
 ## 7. Continue Or Stop
 

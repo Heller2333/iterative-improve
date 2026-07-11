@@ -7,7 +7,7 @@ This file is for AI coding agents that install or maintain this repository insid
 Install a reusable iterative-improvement workflow with two layers:
 
 1. `SKILL.md`: portable agent instructions.
-2. `scripts/claude-code-gate.sh`: required Claude Code hook enforcement.
+2. Tool-specific gate scripts: `scripts/claude-code-gate.sh` for Claude Code and `scripts/codex-gate.sh` for Codex hook enforcement.
 
 Keep this repository generic. Do not add project-specific paths, credentials, private data directories, or local workflow state.
 
@@ -26,7 +26,7 @@ git clone https://github.com/Heller2333/iterative-improve.git /tmp/iterative-imp
 bash /tmp/iterative-improve/install.sh
 ```
 
-The installer modifies only the current project:
+The installer modifies only the current project. By default it installs the Claude Code target for backward compatibility:
 
 - Creates `.claude/hooks/iterative-improve-gate.sh`.
 - Backs up and merges `.claude/settings.json`.
@@ -34,6 +34,14 @@ The installer modifies only the current project:
 - Appends `.scratch/agent-state/` to `.gitignore` if needed.
 - Stops if `jq` is missing.
 - Stops if `.claude/settings.json` is invalid JSON.
+
+Codex installation is explicit:
+
+```bash
+bash install.sh --target codex
+```
+
+This creates `.codex/hooks/iterative-improve-gate.sh`, backs up and merges `.codex/hooks.json`, writes `.codex/iterative-improve.json`, and does not install a `PermissionRequest` hook.
 
 The installer does not write global `~/.claude` or `~/.codex` configuration.
 
@@ -71,6 +79,12 @@ Update the project hook:
 curl -fsSL https://raw.githubusercontent.com/Heller2333/iterative-improve/main/install.sh | bash -s -- --update
 ```
 
+Update the Codex hook:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Heller2333/iterative-improve/main/install.sh | bash -s -- --update --target codex
+```
+
 Show installer and installed versions:
 
 ```bash
@@ -85,6 +99,47 @@ curl -fsSL https://raw.githubusercontent.com/Heller2333/iterative-improve/v0.3.3
 ```
 
 Do not add automatic silent updates. The gate changes execution behavior, so updates must be explicit.
+
+## Codex Hook Configuration
+
+Merge this into the target project's `.codex/hooks.json`. Preserve any existing hooks.
+
+```json
+{
+  "hooks": {
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$(git rev-parse --show-toplevel)\"/.codex/hooks/iterative-improve-gate.sh"
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "Bash|apply_patch|Edit|Write",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$(git rev-parse --show-toplevel)\"/.codex/hooks/iterative-improve-gate.sh"
+          }
+        ]
+      }
+    ]
+  }
+}
+```
+
+Codex plan approval is explicit and gate-owned:
+
+```bash
+bash .codex/hooks/iterative-improve-gate.sh --approve-plan plans/round-01.md
+bash .codex/hooks/iterative-improve-gate.sh --next-round results/round-01.md
+```
+
+The Codex installer does not install or rely on `PermissionRequest` for `ExitPlanMode`.
 
 ## Claude Code Hook Configuration
 
@@ -124,7 +179,7 @@ The hook registration is mandatory for Claude Code usage. Without it, `/iterativ
 
 ## Optional PermissionRequest Auto-Approve
 
-Do not bundle, install, copy, vendor, or reimplement third-party `PermissionRequest` auto-approve hooks in this project. Auto-approving Claude Code's `ExitPlanMode` permission dialog is a companion integration, not part of the required iterative-improve gate.
+Do not bundle, install, copy, vendor, or reimplement third-party `PermissionRequest` auto-approve hooks in this project. Auto-approving Claude Code's `ExitPlanMode` permission dialog is a companion integration, not part of the required iterative-improve gate. Codex uses explicit gate plan approval instead and must not depend on `PermissionRequest`.
 
 The installer must manage only this project's `UserPromptSubmit` and `PreToolUse` hook registrations. If a target project already has a `PermissionRequest` hook, preserve it. If users choose a third-party auto-approve hook, tell them to install it separately and keep its license and attribution intact.
 
@@ -181,6 +236,7 @@ The installer writes version metadata to:
 
 ```text
 .claude/iterative-improve.json
+.codex/iterative-improve.json
 ```
 
 This file records the repository, ref, raw URL, installed version, install time, hook path, and settings path.
@@ -191,6 +247,7 @@ Reset the gate:
 
 ```bash
 bash .claude/hooks/iterative-improve-gate.sh --reset
+bash .codex/hooks/iterative-improve-gate.sh --reset
 ```
 
 `--reset` may be run from the main worktree or any linked worktree. The hook clears gate state across the detected Git worktree group.
@@ -203,7 +260,7 @@ rm -f .scratch/agent-state/iterative-improve-gate*.json .scratch/agent-state/las
 
 ## Plan Requirements
 
-When `/iterative-improve` is active, `ExitPlanMode` must provide or point to a plan containing:
+When `/iterative-improve` is active, `ExitPlanMode` in Claude Code or `--approve-plan` in Codex must provide or point to a plan containing:
 
 - Goal or objective.
 - Round or iteration.
@@ -218,7 +275,7 @@ When `/iterative-improve` is active, `ExitPlanMode` must provide or point to a p
 
 The hook accepts English or Chinese wording for these concepts.
 
-At `ExitPlanMode`, the hook checks that the plan file exists in a configured plan directory and that the plan names the future result file path. It does not require the future result file to exist yet. For round 2 and later, the hook also requires previous-result analysis and a previous result file path.
+At approval time, the hook checks that the plan file exists in a configured plan directory and that the plan names the future result file path. It does not require the future result file to exist yet. For round 2 and later, the hook also requires previous-result analysis and the previous result file path recorded by `--next-round`.
 
 If no active gate is present to enforce these requirements, stop before implementation.
 
@@ -232,7 +289,7 @@ The agent should run one round at a time:
 4. Read project instructions such as `AGENTS.md`, `CLAUDE.md`, README files, CI config, and scripts.
 5. For round 2 and later, read the latest result file before planning.
 6. Write a plan file in one of the configured plan directories. The plan must either declare round 1 has no previous result or analyze the previous result file.
-7. Exit planning only when the gate accepts a plan containing all required items.
+7. Exit planning only when the gate accepts a plan containing all required items. In Codex, this means running `--approve-plan <plan.md>`.
 8. Create and enter the planned worktree or branch.
 9. Implement only the planned round.
 10. Verify with real commands and capture outcomes.
@@ -240,11 +297,11 @@ The agent should run one round at a time:
 12. Commit the round.
 13. Merge back according to project rules.
 14. Clean up the worktree or branch.
-15. Reset gate state or start the next round intentionally.
+15. Reset gate state or start the next round intentionally. In Codex, use `--next-round <result.md>` so the next plan is tied to the latest result artifact.
 
 ## Troubleshooting
 
-If the gate blocks `ExitPlanMode`, update the plan so it includes all required concepts, or make sure the plan was written to a configured plan directory.
+If the gate blocks `ExitPlanMode` or `--approve-plan`, update the plan so it includes all required concepts, or make sure the plan was written to a configured plan directory.
 
 If the gate blocks edits after plan approval, check whether the agent is still in the main worktree. Create and enter the planned worktree or branch.
 
@@ -254,6 +311,7 @@ If a loop was started accidentally, run:
 
 ```bash
 bash .claude/hooks/iterative-improve-gate.sh --reset
+bash .codex/hooks/iterative-improve-gate.sh --reset
 ```
 
 If the hook was never installed, install it before starting or resuming the loop. Do not substitute a verbal promise to follow the process.
@@ -264,7 +322,7 @@ Uninstall the project hook:
 curl -fsSL https://raw.githubusercontent.com/Heller2333/iterative-improve/main/install.sh | bash -s -- --uninstall
 ```
 
-Uninstall removes the hook command from `.claude/settings.json` and deletes `.claude/hooks/iterative-improve-gate.sh`. It intentionally leaves `.gitignore` and `.scratch/agent-state/` alone.
+Uninstall removes the hook command for the selected target and deletes the selected target's hook script. It intentionally leaves `.gitignore` and `.scratch/agent-state/` alone.
 
 ## Validation Before Publishing Changes
 
@@ -272,7 +330,11 @@ Run these checks in this repository:
 
 ```bash
 bash -n scripts/claude-code-gate.sh
+bash -n scripts/codex-gate.sh
 bash -n install.sh
+tests/trigger-detection.sh
+tests/codex-gate.sh
+tests/install-targets.sh
 python3 path/to/skill-creator/scripts/quick_validate.py .
 ```
 

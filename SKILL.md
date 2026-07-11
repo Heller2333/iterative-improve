@@ -16,7 +16,7 @@ Before the first round, inspect local sources of truth:
 - Agent instructions: `AGENTS.md`, `CLAUDE.md`, `.agents/`, `.claude/`, docs under `docs/agents/` when present.
 - Existing iteration artifacts: `plans/`, `results/`, `reports/`, or module/repository-specific equivalents.
 - Verification commands from config, README, package metadata, scripts, CI files, or prior result files.
-- Gate mechanisms: Claude Code hooks, Git hooks, wrapper scripts, workflow state files, worktree rules, branch naming rules.
+- Gate mechanisms: Codex hooks, Claude Code hooks, Git hooks, wrapper scripts, workflow state files, worktree rules, branch naming rules.
 
 State assumptions only after this inspection. If the repo has stricter rules than this skill, follow the repo.
 
@@ -29,7 +29,7 @@ Using this skill requires a gate. Treat the gate as part of the skill contract, 
 Before planning or mutating files:
 
 - If the project already defines an iteration gate, trigger it through the project's documented entrypoint.
-- If the project does not define a gate and Claude Code hooks are available, run this repository's `install.sh` from the target project root to install the required project hook.
+- If the project does not define a gate and Codex or Claude Code hooks are available, run this repository's `install.sh` from the target project root to install the required project hook for the active tool.
 - If no hook or equivalent enforcement mechanism is available, stop before implementation and tell the user that `/iterative-improve` cannot safely run without a gate.
 
 Do not replace the gate with prompt-only discipline. Prompt discipline can explain what to do, but it is not a gate.
@@ -57,7 +57,7 @@ If the gate cannot be activated, do not proceed with the loop. You may inspect f
 
 `PermissionRequest` auto-approve hooks for `ExitPlanMode` are optional companion tools, not part of this skill's required gate. Do not install, vendor, or recreate third-party auto-approve hooks as part of `/iterative-improve`.
 
-This skill's enforcement must come from the project gate, normally `UserPromptSubmit` and `PreToolUse`. Gate state should be session-scoped so one active loop does not block unrelated sessions in the same project. If a separate auto-approve hook is already installed, treat UI messages such as `Allowed by PermissionRequest hook` as approval of Claude Code's dialog only; the iterative-improve plan is valid only if the gate did not deny `ExitPlanMode`.
+This skill's enforcement must come from the project gate, normally `UserPromptSubmit` and `PreToolUse`. Gate state should be session-scoped so one active loop does not block unrelated sessions in the same project. If a separate auto-approve hook is already installed, treat UI messages such as `Allowed by PermissionRequest hook` as approval of Claude Code's dialog only; the iterative-improve plan is valid only if the gate accepted the plan.
 
 ### Exiting A Gate
 
@@ -71,18 +71,18 @@ After exiting, state that the loop is canceled and stop iterative execution. Res
 
 ## 2. Plan Phase
 
-Use real Plan Mode when available. If Plan Mode tools are unavailable, use the gate's read-only planning state; if no gate can enforce that state, stop before implementation.
+Use real Plan Mode when available. If Plan Mode tools are unavailable or cannot be auto-approved safely, use the gate's read-only planning state; if no gate can enforce that state, stop before implementation.
 
 ### Required Call Order (do not reorder)
 
 The gate and Plan Mode have a strict dependency. Follow this exact sequence:
 
-1. **Call `EnterPlanMode`** — this puts the session into plan mode and gives you a plan file path.
+1. **Enter planning state** — in Claude Code, call `EnterPlanMode`; in Codex, rely on the active gate state created by the trigger prompt.
 2. **Read** relevant code/config/results. For round 2+, read the previous result file.
-3. **Write the plan file** to the path returned by `EnterPlanMode` (or to `plans/` by default). The gate only allows writes to plan-directory files while `state != "plan_approved"`.
-4. **Call `ExitPlanMode`** — the gate validates the plan content and transitions to `plan_approved`.
+3. **Write the plan file** to the path returned by `EnterPlanMode` or to the configured plan directory. The gate only allows writes to plan-directory files while `state != "plan_approved"`.
+4. **Approve the plan** — in Claude Code, call `ExitPlanMode`; in Codex, run `.codex/hooks/iterative-improve-gate.sh --approve-plan <plan.md>`. The gate validates the plan content and transitions to `plan_approved`.
 
-Do NOT write any file before calling `EnterPlanMode`. The gate will deny the write, and you will be unable to enter plan mode afterward — a deadlock.
+Do NOT write implementation files before entering planning state. The gate will deny implementation writes until a valid plan is approved.
 
 ### Planning Rules
 
@@ -106,7 +106,7 @@ Each plan file must include:
 - A concrete result file path under the project's result directory.
 - Execution logistics required by the project: worktree, branch, commit, merge, cleanup, or deployment steps.
 
-The gate must validate the plan before implementation. Make the plan satisfy the active gate exactly. At ExitPlanMode, the plan file must exist in a configured plan directory; the planned result file path must be named under a configured result directory, but the result file does not need to exist yet.
+The gate must validate the plan before implementation. Make the plan satisfy the active gate exactly. At approval time, the plan file must exist in a configured plan directory; the planned result file path must be named under a configured result directory, but the result file does not need to exist yet.
 
 ## 3. Worktree And Branch Isolation
 
@@ -134,7 +134,7 @@ For each round:
 5. Generate or inspect real output when output quality matters.
 6. Commit if the project workflow requires per-round commits.
 7. Write the result file (see §6).
-8. **Reset the gate for the next round** (see §6.5): `bash .claude/hooks/iterative-improve-gate.sh --next-round`
+8. **Reset the gate for the next round** (see §6.5): use the active tool's gate script, for example `bash .codex/hooks/iterative-improve-gate.sh --next-round <result.md>` or `bash .claude/hooks/iterative-improve-gate.sh --next-round`.
 
 Do not continue to the next round just because implementation finished. Verification and review are part of the round.
 
@@ -177,7 +177,13 @@ Do not report final success from memory; read the actual files/logs/results.
 
 **After writing the result file and committing, reset the gate state before starting the next round.** This is mandatory — without it, the gate stays at `plan_approved` and all subsequent rounds skip planning.
 
-Run this command:
+Run the gate's documented next-round command. In Codex, pass the result file path so the next plan must cite it:
+
+```bash
+bash .codex/hooks/iterative-improve-gate.sh --next-round results/round-01.md
+```
+
+In Claude Code, use:
 
 ```bash
 bash .claude/hooks/iterative-improve-gate.sh --next-round
@@ -185,7 +191,7 @@ bash .claude/hooks/iterative-improve-gate.sh --next-round
 
 This transitions the gate state from `plan_approved` back to `loop_pending_plan`, which means:
 - The next round's code changes will be blocked until a new plan is approved
-- `EnterPlanMode` → `ExitPlanMode` must be called again for each round
+- the next round must go through the tool-appropriate planning approval path again
 
 **Do not start the next round without running this command.** If the gate state is still `plan_approved`, the agent will skip planning and go straight to implementation, violating the iterative-improve contract.
 

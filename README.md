@@ -1,4 +1,4 @@
-# IIG: Iterative Improvement Gate for Claude Code
+# IIG: Iterative Improvement Gate for Codex and Claude Code
 
 English | [中文](README.zh-CN.md)
 
@@ -10,9 +10,9 @@ The repository and skill command are still named `iterative-improve`. IIG is rep
 
 Tell your AI coding agent:
 
-> "Install https://github.com/Heller2333/iterative-improve in this project. Set up the required Claude Code gate hooks so iterative-improve requests must plan first, use worktree or branch isolation, verify changes, write result artifacts, commit, merge, and clean up. Read the AGENTS.md for the full technical reference on how everything works."
+> "Install https://github.com/Heller2333/iterative-improve in this project. Set up the required Codex or Claude Code gate hooks so iterative-improve requests must plan first, use worktree or branch isolation, verify changes, write result artifacts, commit, merge, and clean up. Read the AGENTS.md for the full technical reference on how everything works."
 
-The agent will:
+For Claude Code, the agent will:
 
 1. Run `install.sh` from the target project root.
 2. Copy `scripts/claude-code-gate.sh` into `.claude/hooks/`.
@@ -20,6 +20,14 @@ The agent will:
 4. Create `plans/` and `results/` at the project root for gate artifacts.
 5. Add `.scratch/agent-state/` to `.gitignore`.
 6. Refuse to run `/iterative-improve` implementation steps if the gate cannot be installed or activated.
+
+For Codex, install the Codex target explicitly:
+
+```bash
+bash install.sh --target codex
+```
+
+The Codex target copies `scripts/codex-gate.sh` into `.codex/hooks/`, merges `.codex/hooks.json`, and approves plans with the gate command instead of a `PermissionRequest` auto-approve hook.
 
 Direct install from a target project:
 
@@ -74,7 +82,7 @@ Trigger prompt
   -> activate required gate
   -> analyze previous result, except round 1
   -> plan one round
-  -> approve/exit planning
+  -> approve planning through ExitPlanMode or --approve-plan
   -> create isolated worktree or branch
   -> implement the planned change
   -> verify with real commands
@@ -84,7 +92,8 @@ Trigger prompt
 ```
 
 - `SKILL.md` teaches the agent the iterative workflow.
-- `scripts/claude-code-gate.sh` is the required Claude Code gate hook for this workflow.
+- `scripts/claude-code-gate.sh` is the Claude Code gate hook for this workflow.
+- `scripts/codex-gate.sh` is the Codex gate hook for this workflow.
 - The gate stores temporary state under `.scratch/agent-state/` in the target project.
 - Gate state is session-scoped, so one active iterative-improve loop does not block unrelated sessions in the same project.
 - The gate uses `plans/` for plan files and `results/` for result files by default. The installer creates both directories.
@@ -92,7 +101,7 @@ Trigger prompt
 
 ## Mandatory Gate Contract
 
-When this skill is used, the workflow must run under a gate. In Claude Code, install and enable `scripts/claude-code-gate.sh`. In other environments, use an equivalent enforcement mechanism before any mutating work.
+When this skill is used, the workflow must run under a gate. In Codex, install and enable `scripts/codex-gate.sh`; in Claude Code, install and enable `scripts/claude-code-gate.sh`. In other environments, use an equivalent enforcement mechanism before any mutating work.
 
 The gate blocks:
 
@@ -100,8 +109,8 @@ The gate blocks:
 - Execution before the plan is approved.
 - Editing in the main worktree after approval.
 - Unsafe merge or cleanup commands outside allowed optimization branch/worktree patterns.
-- Exiting Plan Mode when the plan is missing key items such as goal, round, worktree or branch isolation, verification, concrete result file path, commit, merge, and cleanup.
-- Exiting Plan Mode for round 2+ when the plan does not analyze and cite the previous result file.
+- Approving or exiting planning when the plan is missing key items such as goal, round, worktree or branch isolation, verification, concrete result file path, commit, merge, and cleanup.
+- Approving or exiting planning for round 2+ when the plan does not analyze and cite the previous result file.
 
 The gate does not activate just because a prompt mentions the repository or contains `https://github.com/Heller2333/iterative-improve`. Activation requires one of the dedicated command lines above.
 
@@ -112,6 +121,13 @@ If the gate cannot be installed or activated, the agent may inspect files and ex
 ## Optional Auto-Approve Hooks
 
 Auto-approving Claude Code's `ExitPlanMode` permission dialog is intentionally not bundled. This project focuses on enforcement: validating the plan, blocking unsafe tools, requiring worktree or branch isolation, and preserving result artifacts.
+
+Codex does not use `PermissionRequest` to approve iterative-improve plans. In Codex, approve a plan explicitly after writing the plan file:
+
+```bash
+bash .codex/hooks/iterative-improve-gate.sh --approve-plan plans/round-01.md
+bash .codex/hooks/iterative-improve-gate.sh --next-round results/round-01.md
+```
 
 If you want automatic approval of the Claude Code plan dialog, install a separate `PermissionRequest` hook such as [yigitkonur/auto-approve-claude-plan](https://github.com/yigitkonur/auto-approve-claude-plan) and keep its license and attribution intact. The iterative-improve installer does not install, copy, vendor, or recreate that hook.
 
@@ -193,6 +209,22 @@ Uninstall the project hook:
 curl -fsSL https://raw.githubusercontent.com/Heller2333/iterative-improve/main/install.sh | bash -s -- --uninstall
 ```
 
+### Required Codex Hook
+
+Install the Codex hook target from a local checkout:
+
+```bash
+bash install.sh --target codex
+```
+
+Or from the raw installer:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Heller2333/iterative-improve/main/install.sh | bash -s -- --target codex
+```
+
+The installer writes `.codex/hooks/iterative-improve-gate.sh` and merges `UserPromptSubmit` plus `PreToolUse` hooks into `.codex/hooks.json`. It does not add `PermissionRequest`.
+
 Pin a specific release or branch:
 
 ```bash
@@ -211,7 +243,8 @@ iterative-improve/
 ├── VERSION                        # Current release version
 ├── install.sh                     # Project-level installer/uninstaller
 ├── scripts/
-│   └── claude-code-gate.sh        # Required Claude Code gate hook template
+│   ├── claude-code-gate.sh        # Claude Code gate hook template
+│   └── codex-gate.sh              # Codex gate hook template
 └── LICENSE                        # MIT License
 ```
 

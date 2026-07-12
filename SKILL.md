@@ -5,7 +5,7 @@ description: Run a gate-enforced iterative improvement loop for a project, modul
 
 # Iterative Improve
 
-Run a controlled loop: **discover rules → activate gate → analyze prior result → plan → implement → verify → review → write result → merge/cleanup → choose next round**.
+Run a controlled loop: **discover rules → activate gate → analyze prior result → plan → run a substantive experiment or product-quality verification → review evidence → write result → merge/cleanup → choose next round**.
 
 This skill is generic. Do not hard-code one repository, metric, tool, branch name, directory layout, or Claude/Codex feature. Discover project rules from local files and enforce the required gate before any mutating iterative-improvement work.
 
@@ -138,6 +138,29 @@ For each round:
 
 Do not continue to the next round just because implementation finished. Verification and review are part of the round.
 
+### 4.1. What Counts As A Round
+
+A round counts only when it answers the user's improvement question with substantive evidence.
+
+For strategy, research, ranking, portfolio, product-metric, or performance optimization work, a counted round must include:
+
+- A baseline or current-state comparator.
+- One explicit candidate hypothesis, intervention, or configuration under test.
+- A verification artifact that measures the candidate against the comparator. Use the project's domain metrics, for example Sharpe, CAGR, MDD, exposure, turnover, freshness, lineage, execution feasibility, latency, accuracy, conversion, or defect rate.
+- A keep/discard/continue decision grounded in that evidence.
+- A next bottleneck that follows from the measured result, not from implementation convenience.
+
+Do not count these as improvement rounds:
+
+- Gate setup, Plan Mode plumbing, hook installation, worktree creation, symlink setup, queue registration, heartbeat wiring, or report-template work.
+- Preflight, input-closure, job-YAML, artifact-path, dependency, or environment fixes that merely make an experiment runnable.
+- A failed long job whose only finding is missing files, broken paths, invalid CLI arguments, queue visibility, or other infrastructure failure.
+- Static wiring checks when the user's requested goal requires empirical optimization.
+
+Treat those as **setup repair** or **round repair**. Fix them when safe and required, write a setup/repair note if useful, but resume the same round until a real experiment result exists. If the active gate increments rounds mechanically after any result file, the result must clearly say `round_not_counted: setup_repair` or equivalent, and the next plan must continue the same substantive round number in its title/body.
+
+When in doubt, ask: "Did this round produce new evidence about the thing the user wanted improved?" If the answer is no, do not claim it consumed a user-requested round.
+
 ### 4.5. Long Jobs And Codex Heartbeats
 
 If a planned verification or experiment is expected to take longer than the current interactive session should wait, do not poll in the agent session. Submit the project's long-running job through its queue, then put the Codex gate into a durable wait state:
@@ -195,6 +218,22 @@ Include:
 - A `Next Round Handoff` section that names the evidence-backed next bottleneck, recommends the next plan focus, and lists any stop conditions.
 
 Do not report final success from memory; read the actual files/logs/results.
+
+### 6.1. Experiment-Grade Results
+
+When the user asked for optimization or iterative improvement, the result file must make the evidence easy to audit. If the project has quantitative metrics, include a compact comparison table with at least:
+
+- Baseline/current strategy or behavior.
+- Candidate/intervention.
+- Measurement window or dataset.
+- Primary metrics and practical constraints relevant to the request.
+- Relative deltas versus baseline.
+- Freshness, lineage, provenance, causal, safety, or production-readiness checks when the project has those contracts.
+- Decision: keep, discard, retry current round after setup repair, or continue exploring.
+
+For Quant-style strategy work, a result that lacks Sharpe/CAGR/MDD/exposure/cash/trade or equivalent lot/execution metrics is not a completed optimization round unless the plan explicitly scoped a non-metric diagnostic and the user accepted that scope. Record it as setup repair or diagnostic, not as a counted optimization round.
+
+If a job fails before producing the intended metric artifact, write a failure result, diagnose the blocker, and continue or stop according to project policy. Do not present that failure as evidence that the strategy hypothesis succeeded or failed unless the failure itself is the hypothesis under test.
 
 ## 6.5. Reset Gate Between Rounds
 

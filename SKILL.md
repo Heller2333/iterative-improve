@@ -161,6 +161,24 @@ Treat those as **setup repair** or **round repair**. Fix them when safe and requ
 
 When in doubt, ask: "Did this round produce new evidence about the thing the user wanted improved?" If the answer is no, do not claim it consumed a user-requested round.
 
+### 4.2. Separate Setup Repair From Experiment Rounds
+
+Maintain two ledgers during the loop:
+
+- **Setup repair ledger**: gate fixes, worktree setup, queue plumbing, preflight coverage, missing input closure, dependency fixes, artifact-path fixes, retry scaffolding, and any work needed only to make the experiment runnable.
+- **Experiment round ledger**: user-counted rounds that test an improvement hypothesis and produce comparable evidence against a baseline.
+
+Setup repair can happen before or inside an experiment round, but it does not consume the user's requested round budget. If the user asked for `N` rounds, deliver `N` experiment rounds unless the loop stops for user judgment, missing data, budget, permissions, or an explicit stop condition.
+
+When a setup repair is needed:
+
+1. Record the repair in the current plan/result or a small setup note.
+2. Fix it only as far as needed to unblock the planned experiment.
+3. Re-run the same experiment round after the repair.
+4. Keep the experiment round number unchanged until comparable strategy/product evidence exists.
+
+Do not let automation artifacts define success. A green preflight, a queued job, a heartbeat, or a passed static readiness check is a setup milestone. It becomes an experiment round only after it yields the user's target evidence, such as a metric comparison, output quality review, or accepted empirical diagnosis.
+
 ### 4.5. Long Jobs And Codex Heartbeats
 
 If a planned verification or experiment is expected to take longer than the current interactive session should wait, do not poll in the agent session. Submit the project's long-running job through its queue, then put the Codex gate into a durable wait state:
